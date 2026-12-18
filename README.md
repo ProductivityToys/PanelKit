@@ -72,7 +72,7 @@ final class MyPlugin: PanelPlugin {
 - **Dynamic status item**: update icon, compact text label, tooltip, and semantic tone (`.normal`, `.accent`, `.warning`, `.error`) from background refreshes.
 - **Smart refresh policies**: `.manual`, `.whileShown(interval)`, or `.periodic(visible:hidden:)` with automatic wake-from-sleep catch-up and single-flight re-entrancy protection.
 - **Unified status-bar UX**: left-click toggles the panel; right-click or Control-click opens a consistent native menu (Open, custom `menuItems`, Version, Launch at Login, Quit).
-- **Composable UI primitives**: `PanelShell`, `PanelHeader`, `PanelFooter`, `PanelCard`, `PanelSectionTitle`, `PanelStatusPill`, and `PanelRow`.
+- **Composable UI primitives**: `PanelScaffold`, `PanelHeader`, `PanelFooter`, `PanelCard`, `PanelSectionTitle`, and `PanelIconButton`.
 - **Headless snapshot testing**: pass `--snapshot /path/to/out.png` to capture the live panel window cleanly without requiring Screen Recording permission.
 
 ## Testing
