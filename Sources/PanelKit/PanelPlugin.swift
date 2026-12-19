@@ -139,6 +139,8 @@ public extension PanelPlugin {
 public final class PanelContext: ObservableObject {
     public let descriptor: PanelDescriptor
     @Published public internal(set) var isVisible = false
+    /// When pinned, outside clicks do not auto-dismiss the panel (useful during multi-file drag-and-drop).
+    @Published public var isPinned = false
     /// Height currently available to the panel (descriptor limit and screen space).
     @Published public internal(set) var maxHeight: CGFloat
     /// Current status item presentation (icon, optional compact title, tone, tooltip).

@@ -57,6 +57,49 @@ struct PanelRoot<Content: View>: View {
     }
 }
 
+/// Transparent overlay over `NSStatusBarButton` that accepts file/URL drag-and-drop
+/// (auto-opening the panel on hover) while forwarding mouse clicks to the button underneath.
+private final class StatusItemDropView: NSView {
+    var onDragEntered: (() -> Void)?
+    var onDropURLs: (([URL]) -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([.fileURL, .URL, .string])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func mouseDown(with event: NSEvent) { superview?.mouseDown(with: event) }
+    override func rightMouseDown(with event: NSEvent) { superview?.rightMouseDown(with: event) }
+    override func otherMouseDown(with event: NSEvent) { superview?.otherMouseDown(with: event) }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        onDragEntered?()
+        return .copy
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let pb = sender.draggingPasteboard
+        var urls: [URL] = []
+        if let objs = pb.readObjects(forClasses: [NSURL.self], options: nil) as? [URL] {
+            urls.append(contentsOf: objs)
+        }
+        if urls.isEmpty, let text = pb.string(forType: .string) {
+            for line in text.components(separatedBy: .newlines) {
+                let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let url = URL(string: trimmed), url.scheme != nil {
+                    urls.append(url)
+                }
+            }
+        }
+        guard !urls.isEmpty else { return false }
+        onDropURLs?(urls)
+        return true
+    }
+}
+
 @MainActor
 final class PanelController<Plugin: PanelPlugin>: NSObject, PanelHosting {
     let plugin: Plugin
@@ -89,6 +132,19 @@ final class PanelController<Plugin: PanelPlugin>: NSObject, PanelHosting {
             button.target = self
             button.action = #selector(statusItemClicked)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
+            let dropView = StatusItemDropView(frame: button.bounds)
+            dropView.autoresizingMask = [.width, .height]
+            dropView.onDragEntered = { [weak self] in
+                Task { @MainActor [weak self] in _ = self?.show() }
+            }
+            dropView.onDropURLs = { [weak self] urls in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    _ = self.show()
+                    self.plugin.open(urls)
+                }
+            }
+            button.addSubview(dropView)
         }
         applyStatusItem(context.statusItem, relayoutIfVisible: false)
         statusMenu = PanelStatusMenu(descriptor: descriptor, items: { [weak plugin] in plugin?.menuItems ?? [] },
@@ -297,7 +353,7 @@ final class PanelController<Plugin: PanelPlugin>: NSObject, PanelHosting {
         removeMonitors()
         let clicks: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         if let local = NSEvent.addLocalMonitorForEvents(matching: clicks, handler: { [weak self] event in
-            guard let self else { return event }
+            guard let self, !self.context.isPinned else { return event }
             // Clicks in this app's own alert (e.g. a confirmation the panel opened) keep the panel.
             if event.window !== self.window, event.window !== self.statusItem.button?.window,
                NSApp.modalWindow == nil {
@@ -312,15 +368,26 @@ final class PanelController<Plugin: PanelPlugin>: NSObject, PanelHosting {
                   self.plugin.panelKeyDown(event) else { return event }
             return nil
         }) { monitors.append(keys) }
-        if let global = NSEvent.addGlobalMonitorForEvents(matching: clicks, handler: { [weak self] _ in
-            guard let self else { return }
-            let point = NSEvent.mouseLocation
-            guard self.statusButtonFrame?.contains(point) != true, !self.window.frame.contains(point) else { return }
-            self.hide("outside click at \(NSStringFromPoint(point))")
-        }) { monitors.append(global) }
+        // Dismiss on outside right/other mouseDown immediately, and on outside leftMouseUp so
+        // starting a file drag in Finder (leftMouseDown outside -> drag into panel -> leftMouseUp inside)
+        // never collapses the panel mid-drag.
+        if let global = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseUp, .rightMouseDown, .otherMouseDown],
+            handler: { [weak self] _ in
+                guard let self, !self.context.isPinned else { return }
+                let point = NSEvent.mouseLocation
+                guard self.statusButtonFrame?.contains(point) != true, !self.window.frame.contains(point) else { return }
+                self.hide("outside click at \(NSStringFromPoint(point))")
+            }
+        ) { monitors.append(global) }
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
-        ) { [weak self] _ in MainActor.assumeIsolated { self?.hide("space changed") } })
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, !self.context.isPinned else { return }
+                self.hide("space changed")
+            }
+        })
     }
 
     private func removeMonitors() {
